@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PD타우Liveon 실시간 구독자 오버레이</title>
+<!--
+  ===== 웹 주소용 (PRISM 모바일 웹 위젯) =====
+  이 파일에는 키를 넣지 마세요. 주소 뒤에 키를 붙여서 씁니다.
+  예: https://tau1212.github.io/overlay/subscribe-prism.html?key=내키
+  선택: &sec=30 (갱신 간격 초), &label=문구
+-->
+<script>
+const CONFIG = {
+  API_KEY: '',                              // 비워 두기 (주소의 ?key= 를 씀)
+  CHANNEL_ID: 'UCjI0MXDIwu0duFzTcCxLQ3w',   // PD타우Liveon
+  LABEL: 'PD타우Liveon 구독자',
+  REFRESH_SECONDS: 30                       // 몇 초마다 새로 가져올지 (10 이상 권장)
+};
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@700;900&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;background:transparent;overflow:hidden}
+  body{font-family:'Noto Sans KR',system-ui,sans-serif;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh}
+  .card{display:flex;align-items:center;gap:22px;padding:18px 34px 18px 22px;border-radius:999px;
+        background:rgba(10,10,14,.72);box-shadow:0 6px 24px rgba(0,0,0,.35)}
+  .logo{width:74px;height:52px;border-radius:14px;background:#ff0033;display:grid;place-items:center;flex:none}
+  .logo svg{width:30px;height:30px}
+  .txt{display:flex;flex-direction:column;line-height:1}
+  .label{font-weight:700;font-size:22px;opacity:.85;margin-bottom:6px}
+  .num{font-weight:900;font-size:68px;letter-spacing:-1px;font-variant-numeric:tabular-nums;
+       text-shadow:0 3px 10px rgba(0,0,0,.5);transition:color .4s}
+  .num.up{color:#ffe14d}
+  .msg{font-size:18px;font-weight:700;max-width:520px;line-height:1.4}
+  .dot{width:10px;height:10px;border-radius:50%;background:#2ee66b;margin-left:4px;align-self:flex-start;margin-top:10px}
+  .dot.err{background:#ff9a2e}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo"><svg viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg></div>
+  <div class="txt">
+    <div class="label" id="label"></div>
+    <div class="num" id="num">—</div>
+  </div>
+  <div class="dot" id="dot"></div>
+</div>
+<script>
+{
+  const q = new URLSearchParams(location.search);
+  const key = q.get('key') || CONFIG.API_KEY;
+  const id = q.get('id') || CONFIG.CHANNEL_ID;
+  const every = Math.max(10, Number(q.get('sec') || CONFIG.REFRESH_SECONDS) || 30) * 1000;
+  const numEl = document.getElementById('num');
+  const dot = document.getElementById('dot');
+  document.getElementById('label').textContent = q.get('label') || CONFIG.LABEL;
+  let shown = null;
+
+  const fmt = n => n.toLocaleString('ko-KR');
+  function animate(to){
+    if (shown === null){ shown = to; numEl.textContent = fmt(to); return; }
+    const from = shown, start = performance.now(), dur = 1200;
+    if (to > from){ numEl.classList.add('up'); setTimeout(()=>numEl.classList.remove('up'), 2500); }
+    const step = t => {
+      const p = Math.min(1, (t - start) / dur), e = 1 - (1 - p) ** 3;
+      numEl.textContent = fmt(Math.round(from + (to - from) * e));
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+    shown = to;
+  }
+
+  async function load(){
+    try{
+      const r = await fetch('https://www.googleapis.com/youtube/v3/channels?part=statistics&id='
+        + encodeURIComponent(id) + '&key=' + encodeURIComponent(key));
+      const j = await r.json();
+      const s = j.items && j.items[0] && j.items[0].statistics;
+      if (!s) throw new Error((j.error && j.error.message) || '채널을 찾지 못했어요');
+      if (s.hiddenSubscriberCount) throw new Error('구독자 수가 숨김으로 되어 있어요');
+      animate(Number(s.subscriberCount));
+      dot.classList.remove('err');
+    }catch(e){
+      dot.classList.add('err');
+      if (shown === null){ numEl.className = 'msg'; numEl.textContent = '불러오기 실패: ' + e.message; }
+    }
+  }
+
+  if (!key){
+    numEl.className = 'msg';
+    numEl.textContent = '주소 끝에 ?key=유튜브API키 를 붙여 주세요';
+    dot.classList.add('err');
+  } else {
+    load();
+    setInterval(load, every);
+  }
+}
+</script>
+</body>
+</html>
