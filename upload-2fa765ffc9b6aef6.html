@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PD타우 실시간 번역 자막 (방송 화면용)</title>
+<!--
+  방송 화면용 자막 페이지 (OBS 브라우저 소스 / PRISM 웹 위젯)
+  - 이 페이지는 마이크를 쓰지 않아요. "말하는 쪽 페이지(caption-control.html)"가 보낸 자막을 받아서 띄우기만 해요.
+  - 주소 예: caption-overlay.html?room=방코드
+  - 글자체·색·크기는 말하는 쪽 페이지에서 바꾸면 바로 반영돼요. 주소에 넣은 값은 처음 켤 때의 기본값이에요.
+  - 위치 맞추기용 예시 글자: 주소 끝에 &demo=1
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link id="fontcss" rel="stylesheet" href="">
+<style>
+  html,body{margin:0;padding:0;background:transparent;overflow:hidden;width:100%;height:100%}
+  #stage{position:fixed;inset:0;display:flex;flex-direction:column;pointer-events:none;
+         --scale:calc(100vw / 1920)}
+  #stage.pos-bottom{justify-content:flex-end}
+  #stage.pos-middle{justify-content:center}
+  #stage.pos-top{justify-content:flex-start}
+  #box{display:flex;flex-direction:column;gap:calc(var(--gap,10) * var(--scale));
+       padding:calc(var(--margin,60) * var(--scale)) calc(var(--side,80) * var(--scale))}
+  .align-center #box{align-items:center}
+  .align-left #box{align-items:flex-start}
+  .align-right #box{align-items:flex-end}
+  .line{max-width:100%;box-sizing:border-box;line-height:1.3;word-break:keep-all;overflow-wrap:anywhere;
+        padding:calc(var(--padY,8) * var(--scale)) calc(var(--padX,22) * var(--scale));
+        border-radius:calc(var(--radius,14) * var(--scale));
+        transition:opacity .5s ease, transform .35s ease;}
+  .line .src{display:block;opacity:.85}
+  .line.interim{opacity:.82}
+  .line.out{opacity:0;transform:translateY(-6px)}
+  .align-center .line{text-align:center}
+  .align-left .line{text-align:left}
+  .align-right .line{text-align:right}
+  .line[dir="rtl"]{text-align:right}
+  .align-center .line[dir="rtl"]{text-align:center}
+  #dbg{position:fixed;left:8px;top:8px;font:14px system-ui;color:#fff;background:rgba(0,0,0,.6);
+       padding:4px 8px;border-radius:6px;display:none}
+</style>
+</head>
+<body>
+<div id="stage"><div id="box"></div></div>
+<div id="dbg"></div>
+
+<script src="mqtt.min.js"></script>
+<script>
+(function(){
+'use strict';
+const Q = new URLSearchParams(location.search);
+
+/* ---------- 기본 설정 ---------- */
+const DEFAULTS = {
+  font: 'Noto Sans',        // 글자체
+  weight: 800,              // 굵기
+  size: 56,                 // 글자 크기 (1920 너비 기준 px)
+  srcSize: 60,              // 한국어 원문 크기 (% , 번역문 대비)
+  color: '#ffffff',         // 글자색
+  srcColor: '#ffe066',      // 한국어 원문 글자색
+  outline: '#000000',       // 테두리색
+  outlineW: 4,              // 테두리 두께 (0이면 없음)
+  shadow: 1,                // 그림자 (1 켬, 0 끔)
+  bg: '#000000',            // 배경색
+  bgA: 45,                  // 배경 진하기 0~100 (0이면 배경 없음)
+  pos: 'bottom',            // bottom | middle | top
+  align: 'center',          // center | left | right
+  margin: 70,               // 화면 끝에서 띄우는 거리
+  lines: 2,                 // 한 번에 보이는 줄 수
+  hold: 6,                  // 한 줄이 떠 있는 시간(초)
+  showSrc: 0,               // 한국어 원문도 함께 보이기
+  interim: 1                // 말하는 중에도 미리 보이기
+};
+const NUM = ['weight','size','srcSize','outlineW','shadow','bgA','margin','lines','hold','showSrc','interim'];
+
+function fromQuery(){
+  const s = {};
+  for (const k of Object.keys(DEFAULTS)){
+    if (Q.has(k)){
+      let v = Q.get(k);
+      if (NUM.includes(k)) v = Number(v);
+      else if (/^[0-9a-fA-F]{6}$/.test(v) && /color|outline|bg/i.test(k)) v = '#' + v;
+      s[k] = v;
+    }
+  }
+  return s;
+}
+let style = Object.assign({}, DEFAULTS, fromQuery());
+
+/* ---------- 글꼴 ---------- */
+// 고를 수 있는 글자체 (구글 폰트). 번역 언어에 없는 글자는 Noto 글꼴로 자동으로 채워요.
+const SCRIPT_FALLBACK = "'Noto Sans','Noto Sans KR','Noto Sans JP','Noto Sans SC','Noto Sans Devanagari','Noto Sans Arabic',sans-serif";
+const BASE_FONTS = ['Noto Sans','Noto Sans KR','Noto Sans JP','Noto Sans SC','Noto Sans Devanagari','Noto Sans Arabic'];
+const fam = f => encodeURIComponent(f).replace(/%20/g,'+');
+document.getElementById('fontcss').href = 'https://fonts.googleapis.com/css2?' +
+  BASE_FONTS.map(f => 'family=' + fam(f) + ':wght@400;700;800;900').join('&') + '&display=swap';
+let loadedPick = '';
+function loadFonts(name, weight){
+  if (BASE_FONTS.includes(name)) return;
+  const w = Math.max(100, Math.min(900, Math.round(weight/100)*100));
+  const key = name + '@' + w; if (key === loadedPick) return; loadedPick = key;
+  const old = document.getElementById('pickcss'); if (old) old.remove();
+  const l = document.createElement('link'); l.id = 'pickcss'; l.rel = 'stylesheet';
+  l.href = 'https://fonts.googleapis.com/css2?family=' + fam(name) + ':wght@' + w + '&display=swap';
+  // 그 굵기가 없는 글꼴이면 기본 굵기로 다시 불러와요
+  l.onerror = () => { l.onerror = null; l.href = 'https://fonts.googleapis.com/css2?family=' + fam(name) + '&display=swap'; };
+  document.head.appendChild(l);
+}
+
+/* ---------- 모양 적용 ---------- */
+const stage = document.getElementById('stage');
+const box = document.getElementById('box');
+function hexA(hex, a){
+  const h = String(hex||'#000').replace('#','');
+  const n = parseInt(h.length===3 ? h.split('').map(c=>c+c).join('') : h, 16) || 0;
+  return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${Math.max(0,Math.min(100,a))/100})`;
+}
+function applyStyle(){
+  loadFonts(style.font, style.weight);
+  stage.className = 'pos-' + style.pos + ' align-' + style.align;
+  stage.style.setProperty('--margin', style.margin);
+  const css = document.getElementById('dyn') || Object.assign(document.head.appendChild(document.createElement('style')), {id:'dyn'});
+  const ow = Number(style.outlineW)||0;
+  const shadow = style.shadow ? `0 calc(3 * var(--scale)) calc(10 * var(--scale)) rgba(0,0,0,.55)` : 'none';
+  css.textContent = `
+    .line{font-family:'${String(style.font).replace(/'/g,'')}',${SCRIPT_FALLBACK};
+      font-weight:${style.weight};font-size:calc(${style.size} * var(--scale));color:${style.color};
+      background:${style.bgA>0 ? hexA(style.bg, style.bgA) : 'transparent'};
+      ${ow>0 ? `-webkit-text-stroke:calc(${ow} * var(--scale)) ${style.outline};paint-order:stroke fill;` : ''}
+      text-shadow:${shadow};}
+    .line .src{font-size:${style.srcSize}%;color:${style.srcColor};}
+  `;
+  trim();
+}
+
+/* ---------- 자막 줄 관리 ---------- */
+const lines = new Map(); // id -> {el, timer}
+function dirFor(lang){ return /^(ar|he|fa|ur)/.test(lang||'') ? 'rtl' : 'ltr'; }
+function render(el, m){
+  el.innerHTML = '';
+  el.setAttribute('lang', m.lang || 'en');
+  el.setAttribute('dir', dirFor(m.lang));
+  if (style.showSrc && m.src && m.lang !== 'ko'){
+    const s = document.createElement('span'); s.className='src'; s.lang='ko'; s.dir='ltr'; s.textContent = m.src; el.appendChild(s);
+  }
+  const t = document.createElement('span'); t.className='tr'; t.textContent = m.text; el.appendChild(t);
+}
+function show(m){
+  if (!m || !m.text) return;
+  if (!m.final && !style.interim) return;
+  let item = lines.get(m.uid);
+  if (!item){
+    const el = document.createElement('div'); el.className='line';
+    box.appendChild(el); item = {el, timer:null, seq:-1}; lines.set(m.uid, item);
+  }
+  if (typeof m.seq === 'number' && m.seq < item.seq) return; // 늦게 온 옛 번역은 무시
+  item.seq = m.seq||0;
+  render(item.el, m);
+  item.el.classList.toggle('interim', !m.final);
+  clearTimeout(item.timer);
+  item.timer = setTimeout(() => removeLine(m.uid), (m.final ? style.hold : Math.max(style.hold, 8)) * 1000);
+  trim();
+}
+function removeLine(uid){
+  const item = lines.get(uid); if (!item) return;
+  lines.delete(uid);
+  item.el.classList.add('out');
+  setTimeout(() => item.el.remove(), 550);
+}
+function trim(){
+  const max = Math.max(1, Number(style.lines)||1);
+  const ids = [...lines.keys()];
+  while (ids.length > max) removeLine(ids.shift());
+}
+function clearAll(){ [...lines.keys()].forEach(removeLine); }
+
+/* ---------- 메시지 받기 ---------- */
+const seen = new Set();
+function handle(raw){
+  let m; try { m = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch(e){ return; }
+  if (!m || typeof m !== 'object') return;
+  if (m.id){ if (seen.has(m.id)) return; seen.add(m.id); if (seen.size > 500) seen.delete(seen.values().next().value); }
+  if (m.t === 'cap') show(m);
+  else if (m.t === 'style' && m.style){ style = Object.assign({}, DEFAULTS, fromQuery(), sanitize(m.style)); applyStyle(); }
+  else if (m.t === 'clear') clearAll();
+}
+function sanitize(s){
+  const o = {};
+  for (const k of Object.keys(DEFAULTS)) if (k in s){
+    let v = s[k];
+    if (NUM.includes(k)) v = Number(v); else v = String(v).slice(0,60).replace(/[;{}<>]/g,'');
+    o[k] = v;
+  }
+  return o;
+}
+
+const room = (Q.get('room')||'').replace(/[^A-Za-z0-9_-]/g,'').slice(0,40);
+const dbg = document.getElementById('dbg');
+const debug = Q.get('debug') === '1';
+const status = {};
+function setStatus(k,v){ status[k]=v; if (debug){ dbg.style.display='block'; dbg.textContent = 'room ' + (room||'없음') + ' · ' + Object.entries(status).map(([a,b])=>a+':'+b).join(' · '); } }
+
+// 같은 브라우저 안(미리보기)
+try { const bc = new BroadcastChannel('pdtau-cap-' + room); bc.onmessage = e => handle(e.data); } catch(e){}
+window.addEventListener('message', e => { if (e.origin === location.origin) handle(e.data); });
+
+// 인터넷 중계 (공개 MQTT 서버 두 곳에 동시에 연결해서 한쪽이 끊겨도 받아요)
+const BROKERS = [
+  ['emqx','wss://broker.emqx.io:8084/mqtt'],
+  ['hivemq','wss://broker.hivemq.com:8884/mqtt'],
+  ['mosquitto','wss://test.mosquitto.org:8081/mqtt']
+];
+if (room && window.mqtt){
+  for (const [name,url] of BROKERS){
+    try {
+      const c = mqtt.connect(url, {clientId:'pdtau_o_' + Math.random().toString(36).slice(2,10), reconnectPeriod:3000, connectTimeout:8000, clean:true});
+      c.on('connect', () => { setStatus(name,'연결'); c.subscribe('pdtau-cap/v1/' + room + '/#'); });
+      c.on('reconnect', () => setStatus(name,'재연결 중'));
+      c.on('close', () => setStatus(name,'끊김'));
+      c.on('error', () => setStatus(name,'오류'));
+      c.on('message', (topic, payload) => handle(new TextDecoder().decode(payload)));
+    } catch(e){ setStatus(name,'오류'); }
+  }
+} else if (!room){ setStatus('안내','주소에 ?room= 이 없어요'); }
+
+applyStyle();
+
+if (Q.get('demo') === '1'){
+  const samples = [
+    {lang:'en', text:'Hello everyone, welcome to the live stream!', src:'여러분 안녕하세요, 라이브 방송에 오신 걸 환영해요!'},
+    {lang:'ja', text:'皆さん、こんにちは。ライブ配信へようこそ！', src:'여러분 안녕하세요, 라이브 방송에 오신 걸 환영해요!'},
+    {lang:'zh-CN', text:'大家好，欢迎来到直播间！', src:'여러분 안녕하세요, 라이브 방송에 오신 걸 환영해요!'},
+    {lang:'hi', text:'नमस्ते दोस्तों, लाइव स्ट्रीम में आपका स्वागत है!', src:'여러분 안녕하세요, 라이브 방송에 오신 걸 환영해요!'},
+    {lang:'ar', text:'مرحباً بالجميع، أهلاً بكم في البث المباشر!', src:'여러분 안녕하세요, 라이브 방송에 오신 걸 환영해요!'}
+  ];
+  const want = Q.get('demolang');
+  let i = 0;
+  const tick = () => {
+    const pool = want ? samples.filter(s => s.lang === want) : samples;
+    const s = pool[i++ % pool.length];
+    show(Object.assign({uid:'demo'+i, final:true, seq:0}, s));
+  };
+  tick(); setInterval(tick, 3500);
+}
+})();
+</script>
+</body>
+</html>
