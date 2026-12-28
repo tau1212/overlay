@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PD타우 실시간 번역 자막 · 말하는 쪽</title>
+<!--
+  말하는 쪽 페이지: 크롬(PC) 또는 사파리(아이폰·아이패드)에서 여세요.
+  한국어를 듣고 → 번역해서 → 방송 화면 페이지(caption-overlay.html)로 보내요.
+  Google Cloud 번역 키를 쓰면 키는 이 기기의 브라우저에만 저장돼요. 이 파일에는 키가 없어요.
+-->
+<style>
+  :root{--bg:#0f1115;--panel:#181b22;--line:#2a2f3a;--text:#eef0f4;--muted:#9aa3b2;--accent:#ff3b5c;--ok:#36c275;--warn:#f5b941}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Noto Sans KR','Malgun Gothic',system-ui,sans-serif;
+       padding:env(safe-area-inset-top) 0 40px}
+  header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+  header h1{font-size:17px;margin:0;flex:1}
+  .dot{width:10px;height:10px;border-radius:50%;background:#555;display:inline-block}
+  .dot.on{background:var(--ok)} .dot.mid{background:var(--warn)}
+  main{max-width:1100px;margin:0 auto;padding:16px;display:grid;grid-template-columns:1fr;gap:14px}
+  @media(min-width:960px){main{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+  h2{font-size:15px;margin:0 0 12px;color:#fff}
+  label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:9px 0;color:var(--muted)}
+  label>span{flex:none}
+  select,input[type=text],input[type=password],input[type=number],textarea{background:#0c0e12;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font:inherit;min-width:0}
+  select{flex:1;max-width:60%}
+  input[type=range]{flex:1;max-width:60%}
+  input[type=color]{width:52px;height:34px;border:1px solid var(--line);border-radius:8px;background:none;padding:2px}
+  button{font:inherit;border:0;border-radius:10px;padding:10px 14px;background:#2b303b;color:#fff;cursor:pointer}
+  button.primary{background:var(--accent);font-weight:700}
+  button.big{font-size:18px;padding:16px 20px;width:100%}
+  button:disabled{opacity:.5}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .url{flex:1;min-width:0;font:13px ui-monospace,Menlo,monospace;word-break:break-all;background:#0c0e12;border:1px solid var(--line);border-radius:9px;padding:9px}
+  .hint{color:var(--muted);font-size:13px;margin:6px 0}
+  .now{min-height:56px;background:#0c0e12;border-radius:10px;padding:10px 12px;margin-top:12px}
+  .now .ko{color:#ffe066}
+  .now .tr{color:#fff;font-weight:700}
+  #log{max-height:240px;overflow:auto;font-size:14px;margin-top:8px}
+  #log div{padding:6px 0;border-bottom:1px solid var(--line)}
+  #log .ko{color:var(--muted)}
+  .preview{position:relative;width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;
+           background:repeating-conic-gradient(#2a2d33 0% 25%,#1f2227 0% 50%) 50%/24px 24px}
+  .preview iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
+  .val{width:42px;text-align:right;color:var(--text)}
+  .err{color:#ff8a8a}
+  .tag{font-size:12px;padding:2px 8px;border-radius:99px;background:#2b303b;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="netDot" title="중계 연결"></span>
+  <h1>실시간 번역 자막 · 말하는 쪽</h1>
+  <span class="tag" id="netTxt">연결 중</span>
+</header>
+
+<main>
+  <section>
+    <h2>1. 듣기와 번역</h2>
+    <button class="primary big" id="btnMic">🎤 듣기 시작</button>
+    <p class="hint" id="micMsg">버튼을 누르고 마이크를 허용해 주세요. 한국어로 말하면 번역돼서 방송 화면에 떠요.</p>
+
+    <label><span>번역 언어</span>
+      <select id="lang">
+        <option value="en">영어 English</option>
+        <option value="ja">일본어 日本語</option>
+        <option value="zh-CN">중국어(간체) 中文</option>
+        <option value="hi">힌디어(인도) हिन्दी</option>
+        <option value="ar">아랍어 العربية</option>
+        <option value="ko">번역 없이 한국어 그대로</option>
+      </select>
+    </label>
+    <label><span>번역 방식</span>
+      <select id="engine">
+        <option value="free">무료 (키 없이, 구글 번역 웹)</option>
+        <option value="gcloud">Google Cloud 번역 (내 API 키)</option>
+      </select>
+    </label>
+    <div id="keyBox" style="display:none">
+      <label><span>API 키</span><input type="password" id="gkey" autocomplete="off" placeholder="이 기기에만 저장돼요" style="flex:1"></label>
+      <p class="hint">Google Cloud 콘솔에서 Cloud Translation API를 켜야 해요. 한 달 50만 자까지는 무료 크레딧으로 처리되고, 넘으면 100만 자당 20달러예요.</p>
+    </div>
+
+    <div class="now" id="now"><div class="ko" id="nowKo">&nbsp;</div><div class="tr" id="nowTr" dir="auto">&nbsp;</div></div>
+
+    <div class="row" style="margin-top:12px">
+      <input type="text" id="manual" placeholder="직접 입력해서 보내기 (테스트용)" style="flex:1">
+      <button id="btnSend">보내기</button>
+      <button id="btnClear">화면 비우기</button>
+    </div>
+    <div id="log"></div>
+  </section>
+
+  <section>
+    <h2>2. 방송 화면에 넣을 주소</h2>
+    <div class="row"><div class="url" id="url"></div></div>
+    <div class="row" style="margin-top:8px">
+      <button class="primary" id="btnCopy">주소 복사</button>
+      <button id="btnOpen">새 창에서 열기</button>
+      <button id="btnRoom">방 코드 새로 만들기</button>
+    </div>
+    <p class="hint">방 코드: <b id="roomTxt"></b> · 이 코드가 같은 화면끼리만 자막이 전달돼요. 주소는 다른 사람에게 알려 주지 마세요.</p>
+    <p class="hint">OBS: 소스 추가 → 브라우저 → URL에 붙여 넣기, 너비 1920 · 높이 1080.<br>PRISM: 위젯 → 웹 위젯 → URL에 붙여 넣기.</p>
+    <h2 style="margin-top:16px">미리보기</h2>
+    <div class="preview"><iframe id="pv" title="미리보기"></iframe></div>
+    <p class="hint">모양을 바꾸면 방송 화면에도 바로 바뀌어요.</p>
+  </section>
+
+  <section class="wide">
+    <h2>3. 글자 모양</h2>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:0 28px">
+      <div>
+        <label><span>글자체</span><select id="s_font"></select></label>
+        <label><span>굵기</span><input type="range" id="s_weight" min="300" max="900" step="100"><span class="val" id="v_weight"></span></label>
+        <label><span>글자 크기</span><input type="range" id="s_size" min="20" max="140" step="2"><span class="val" id="v_size"></span></label>
+        <label><span>글자색</span><input type="color" id="s_color"></label>
+        <label><span>테두리색</span><input type="color" id="s_outline"></label>
+        <label><span>테두리 두께</span><input type="range" id="s_outlineW" min="0" max="14" step="1"><span class="val" id="v_outlineW"></span></label>
+        <label><span>그림자</span><select id="s_shadow"><option value="1">켬</option><option value="0">끔</option></select></label>
+      </div>
+      <div>
+        <label><span>배경색</span><input type="color" id="s_bg"></label>
+        <label><span>배경 진하기</span><input type="range" id="s_bgA" min="0" max="100" step="5"><span class="val" id="v_bgA"></span></label>
+        <label><span>위치</span><select id="s_pos"><option value="bottom">아래</option><option value="middle">가운데</option><option value="top">위</option></select></label>
+        <label><span>정렬</span><select id="s_align"><option value="center">가운데</option><option value="left">왼쪽</option><option value="right">오른쪽</option></select></label>
+        <label><span>화면 끝과 거리</span><input type="range" id="s_margin" min="0" max="400" step="10"><span class="val" id="v_margin"></span></label>
+        <label><span>보이는 줄 수</span><input type="range" id="s_lines" min="1" max="4" step="1"><span class="val" id="v_lines"></span></label>
+        <label><span>떠 있는 시간(초)</span><input type="range" id="s_hold" min="2" max="20" step="1"><span class="val" id="v_hold"></span></label>
+      </div>
+      <div>
+        <label><span>한국어 원문도 보이기</span><select id="s_showSrc"><option value="0">끔</option><option value="1">켬 (번역 위에 작게)</option></select></label>
+        <label><span>원문 글자색</span><input type="color" id="s_srcColor"></label>
+        <label><span>원문 크기(%)</span><input type="range" id="s_srcSize" min="30" max="100" step="5"><span class="val" id="v_srcSize"></span></label>
+        <label><span>말하는 중에도 미리 보이기</span><select id="s_interim"><option value="1">켬</option><option value="0">끔 (문장 끝나면 보이기)</option></select></label>
+        <div class="row" style="margin-top:14px">
+          <button id="preset1">기본 (검은 띠)</button>
+          <button id="preset2">유튜브 자막풍</button>
+          <button id="preset3">테두리만</button>
+          <button id="btnReset">처음 값으로</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="mqtt.min.js"></script>
+<script>
+(function(){
+'use strict';
+const $ = id => document.getElementById(id);
+const LS = { get:(k,d)=>{ try{ const v=localStorage.getItem('pdtauCap.'+k); return v===null?d:JSON.parse(v);}catch(e){return d;} },
+             set:(k,v)=>{ try{ localStorage.setItem('pdtauCap.'+k, JSON.stringify(v)); }catch(e){} } };
+
+/* ---------- 모양 기본값 (방송 화면 페이지와 같아야 해요) ---------- */
+const DEFAULTS = { font:'Noto Sans', weight:800, size:56, srcSize:60, color:'#ffffff', srcColor:'#ffe066', outline:'#000000',
+  outlineW:4, shadow:1, bg:'#000000', bgA:45, pos:'bottom', align:'center', margin:70, lines:2, hold:6, showSrc:0, interim:1 };
+const PRESETS = {
+  preset1: {},
+  preset2: { font:'Noto Sans', weight:500, bg:'#080808', bgA:75, outlineW:0, shadow:0, color:'#ffffff' },
+  preset3: { weight:900, bgA:0, outlineW:7, outline:'#000000', shadow:1, color:'#ffffff' }
+};
+const FONTS = [
+  ['Noto Sans','Noto Sans (기본, 모든 언어)'],
+  ['Roboto','Roboto'], ['Montserrat','Montserrat'], ['Poppins','Poppins'], ['Inter','Inter'],
+  ['Oswald','Oswald (좁고 굵게)'], ['Bebas Neue','Bebas Neue (영어 대문자 느낌)'], ['Bangers','Bangers (만화풍)'],
+  ['Noto Sans KR','본고딕 KR'], ['Black Han Sans','검은고딕'], ['Do Hyeon','도현'], ['Jua','주아'], ['Gowun Dodum','고운돋움'],
+  ['Noto Serif','Noto Serif (명조 느낌)'], ['Cairo','Cairo (아랍어·영어)'], ['Mukta','Mukta (힌디어·영어)'],
+  ['M PLUS Rounded 1c','M PLUS Rounded (일본어 둥근)'], ['ZCOOL KuaiLe','ZCOOL KuaiLe (중국어 귀여운)']
+];
+const fontSel = $('s_font');
+FONTS.forEach(([v,t]) => { const o=document.createElement('option'); o.value=v; o.textContent=t; fontSel.appendChild(o); });
+
+let style = Object.assign({}, DEFAULTS, LS.get('style', {}));
+const KEYS = Object.keys(DEFAULTS);
+const NUM = ['weight','size','srcSize','outlineW','shadow','bgA','margin','lines','hold','showSrc','interim'];
+
+function fillControls(){
+  for (const k of KEYS){ const el = $('s_'+k); if (el) el.value = style[k]; const v = $('v_'+k); if (v) v.textContent = style[k]; }
+}
+KEYS.forEach(k => {
+  const el = $('s_'+k); if (!el) return;
+  el.addEventListener('input', () => {
+    style[k] = NUM.includes(k) ? Number(el.value) : el.value;
+    const v = $('v_'+k); if (v) v.textContent = el.value;
+    styleChanged();
+  });
+});
+Object.keys(PRESETS).forEach(id => $(id).onclick = () => { style = Object.assign({}, DEFAULTS, PRESETS[id], {pos:style.pos, align:style.align, margin:style.margin, lines:style.lines, hold:style.hold, showSrc:style.showSrc, interim:style.interim, font: PRESETS[id].font || style.font}); fillControls(); styleChanged(); });
+$('btnReset').onclick = () => { style = Object.assign({}, DEFAULTS); fillControls(); styleChanged(); };
+
+let styleTimer = null;
+function styleChanged(){
+  LS.set('style', style);
+  updateUrl();
+  postPreview({t:'style', style});
+  clearTimeout(styleTimer);
+  styleTimer = setTimeout(sendStyle, 250);
+}
+
+/* ---------- 방 코드와 주소 ---------- */
+function newRoom(){ const a='abcdefghjkmnpqrstuvwxyz23456789'; let s=''; const r=crypto.getRandomValues(new Uint8Array(10)); r.forEach(b=>s+=a[b%a.length]); return s; }
+let room = LS.get('room', '') || newRoom(); LS.set('room', room);
+function overlayBase(){ return new URL('caption-overlay.html', location.href).href.split('?')[0]; }
+function overlayUrl(){
+  const p = new URLSearchParams(); p.set('room', room);
+  for (const k of KEYS){ if (String(style[k]) !== String(DEFAULTS[k])) p.set(k, String(style[k]).replace(/^#/,'')); }
+  return overlayBase() + '?' + p.toString();
+}
+function updateUrl(){ $('url').textContent = overlayUrl(); $('roomTxt').textContent = room; }
+$('btnCopy').onclick = async () => {
+  try { await navigator.clipboard.writeText(overlayUrl()); $('btnCopy').textContent = '복사했어요'; }
+  catch(e){ const r=document.createRange(); r.selectNodeContents($('url')); const s=getSelection(); s.removeAllRanges(); s.addRange(r); $('btnCopy').textContent = '선택됨, 복사하세요'; }
+  setTimeout(()=>$('btnCopy').textContent='주소 복사', 2000);
+};
+$('btnOpen').onclick = () => window.open(overlayUrl() + '&demo=0&debug=1', '_blank');
+$('btnRoom').onclick = () => {
+  if (!confirm('방 코드를 바꾸면 OBS·PRISM에 넣은 주소도 새 주소로 바꿔야 해요. 바꿀까요?')) return;
+  room = newRoom(); LS.set('room', room); updateUrl(); connectAll();
+};
+
+/* ---------- 미리보기 ---------- */
+const pv = $('pv');
+pv.src = overlayBase() + '?demo=0';
+function postPreview(m){ try { pv.contentWindow.postMessage(m, location.origin); } catch(e){} }
+pv.addEventListener('load', () => { postPreview({t:'style', style}); postPreview({t:'cap', id:'pv0', uid:'pv0', seq:0, final:true, lang:langSel.value, src:'여러분 안녕하세요, 라이브 방송에 오신 걸 환영해요!', text:SAMPLE[langSel.value]||SAMPLE.en}); });
+const SAMPLE = { en:'Hello everyone, welcome to the live stream!', ja:'皆さん、こんにちは。ライブ配信へようこそ！', 'zh-CN':'大家好，欢迎来到直播间！',
+  hi:'नमस्ते दोस्तों, लाइव स्ट्रीम में आपका स्वागत है!', ar:'مرحباً بالجميع، أهلاً بكم في البث المباشر!', ko:'여러분 안녕하세요, 라이브 방송에 오신 걸 환영해요!' };
+
+/* ---------- 중계 (공개 MQTT 두 곳) ---------- */
+const BROKERS = [['emqx','wss://broker.emqx.io:8084/mqtt'], ['hivemq','wss://broker.hivemq.com:8884/mqtt'], ['mosquitto','wss://test.mosquitto.org:8081/mqtt']];
+let clients = [];
+let bc = null;
+function topic(t){ return 'pdtau-cap/v1/' + room + '/' + t; }
+function netStatus(){
+  const n = clients.filter(c => c.connected).length;
+  $('netDot').className = 'dot ' + (n === clients.length && n ? 'on' : n ? 'mid' : '');
+  $('netTxt').textContent = n ? ('중계 연결됨 ' + n + '/' + clients.length) : '중계 연결 안 됨';
+}
+function connectAll(){
+  clients.forEach(c => { try{ c.end(true); }catch(e){} });
+  clients = [];
+  try { bc && bc.close(); bc = new BroadcastChannel('pdtau-cap-' + room); } catch(e){ bc = null; }
+  if (!window.mqtt){ $('netTxt').textContent = '중계 도구를 못 불러왔어요'; return; }
+  for (const [name,url] of BROKERS){
+    const c = mqtt.connect(url, {clientId:'pdtau_c_' + Math.random().toString(36).slice(2,10), reconnectPeriod:3000, connectTimeout:8000, clean:true});
+    c.on('connect', () => { netStatus(); sendStyle(); });
+    ['reconnect','close','offline','error'].forEach(ev => c.on(ev, netStatus));
+    clients.push(c);
+  }
+  netStatus();
+}
+function publish(kind, obj, retain){
+  const s = JSON.stringify(obj);
+  clients.forEach(c => { if (c.connected) c.publish(topic(kind), s, {qos:0, retain:!!retain}); });
+  try { bc && bc.postMessage(s); } catch(e){}
+}
+function sendStyle(){ publish('style', {t:'style', id:'s'+Date.now()+Math.random(), style}, true); }
+
+/* ---------- 번역 ---------- */
+const langSel = $('lang'), engineSel = $('engine'), keyInp = $('gkey');
+langSel.value = LS.get('lang','en'); engineSel.value = LS.get('engine','free'); keyInp.value = LS.get('gkey','');
+function syncKeyBox(){ $('keyBox').style.display = engineSel.value === 'gcloud' ? 'block' : 'none'; }
+syncKeyBox();
+langSel.onchange = () => { LS.set('lang', langSel.value); cache.clear(); pv.dispatchEvent(new Event('load')); };
+engineSel.onchange = () => { LS.set('engine', engineSel.value); syncKeyBox(); cache.clear(); };
+keyInp.onchange = () => { LS.set('gkey', keyInp.value.trim()); cache.clear(); };
+
+const cache = new Map();
+async function translate(text){
+  const tl = langSel.value;
+  if (tl === 'ko') return text;
+  const ck = tl + '|' + text; if (cache.has(ck)) return cache.get(ck);
+  let out = '';
+  if (engineSel.value === 'gcloud'){
+    const key = keyInp.value.trim(); if (!key) throw new Error('API 키를 넣어 주세요');
+    const r = await fetch('https://translation.googleapis.com/language/translate/v2?key=' + encodeURIComponent(key), {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({q:text, source:'ko', target:tl, format:'text'}) });
+    const j = await r.json();
+    if (!r.ok) throw new Error((j.error && j.error.message) || ('번역 오류 ' + r.status));
+    out = j.data.translations[0].translatedText;
+  } else {
+    const u = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=ko&tl=' + encodeURIComponent(tl) + '&dt=t&q=' + encodeURIComponent(text);
+    const r = await fetch(u); if (!r.ok) throw new Error('번역 오류 ' + r.status);
+    const j = await r.json(); out = (j[0]||[]).map(x => x[0]).join('');
+  }
+  if (cache.size > 300) cache.delete(cache.keys().next().value);
+  cache.set(ck, out); return out;
+}
+
+/* ---------- 자막 보내기 ---------- */
+const seqs = new Map();
+let lastErr = '';
+async function emit(uid, ko, final){
+  ko = ko.trim(); if (!ko) return;
+  const seq = (seqs.get(uid) || 0) + 1; seqs.set(uid, seq);
+  $('nowKo').textContent = ko;
+  let tr;
+  try { tr = await translate(ko); lastErr = ''; }
+  catch(e){ if (lastErr !== e.message){ lastErr = e.message; logLine('번역 실패: ' + e.message, '', true); } return; }
+  if (seqs.get(uid) !== seq && !final) return; // 더 새 내용이 이미 있음
+  $('nowTr').textContent = tr;
+  const m = {t:'cap', id: uid + '.' + seq, uid, seq, final, lang: langSel.value, src: ko, text: tr, ts: Date.now()};
+  publish('text', m, false);
+  postPreview(m);
+  if (final) logLine(tr, ko);
+}
+function logLine(tr, ko, err){
+  const d = document.createElement('div');
+  if (err) d.className = 'err';
+  d.innerHTML = (ko ? '<div class="ko"></div>' : '') + '<div class="tr" dir="auto"></div>';
+  if (ko) d.querySelector('.ko').textContent = ko;
+  d.querySelector('.tr').textContent = tr;
+  $('log').prepend(d);
+  while ($('log').children.length > 50) $('log').lastChild.remove();
+}
+let manualN = 0;
+$('btnSend').onclick = () => { const v = $('manual').value; if (!v.trim()) return; emit('m' + Date.now() + (manualN++), v, true); $('manual').value=''; };
+$('manual').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) $('btnSend').click(); });
+$('btnClear').onclick = () => { const m = {t:'clear', id:'c'+Date.now()}; publish('text', m, false); postPreview(m); };
+
+/* ---------- 음성 인식 ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, running = false, sess = 0, wake = null;
+const pending = new Map(); // 말하는 중 번역 간격 조절
+function interim(uid, text){
+  if (!style.interim) return;
+  const now = Date.now(); const p = pending.get(uid) || {t:0, timer:null, text:''};
+  p.text = text; pending.set(uid, p);
+  $('nowKo').textContent = text;
+  if (now - p.t > 900){ p.t = now; emit(uid, text, false); }
+  else if (!p.timer){ p.timer = setTimeout(() => { p.timer = null; p.t = Date.now(); emit(uid, p.text, false); }, 900 - (now - p.t)); }
+}
+function finalize(uid, text){
+  const p = pending.get(uid); if (p && p.timer) clearTimeout(p.timer); pending.delete(uid);
+  emit(uid, text, true);
+}
+function startRec(){
+  if (!SR){ $('micMsg').innerHTML = '<span class="err">이 브라우저는 음성 인식을 못 해요. PC는 크롬, 아이폰·아이패드는 사파리로 열어 주세요.</span>'; return; }
+  sess++;
+  const mySess = sess;
+  rec = new SR();
+  rec.lang = 'ko-KR'; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+  rec.onresult = e => {
+    for (let i = e.resultIndex; i < e.results.length; i++){
+      const r = e.results[i]; const uid = 's' + mySess + '-' + i;
+      if (r.isFinal) finalize(uid, r[0].transcript); else interim(uid, r[0].transcript);
+    }
+  };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed'){
+      running = false; setMicUi();
+      $('micMsg').innerHTML = '<span class="err">마이크가 막혀 있어요. 주소창의 자물쇠(사파리는 "aA") 메뉴에서 마이크를 허용한 뒤 다시 눌러 주세요.</span>';
+    } else if (e.error === 'network'){
+      $('micMsg').innerHTML = '<span class="err">음성 인식 서버에 연결이 안 돼요. 인터넷을 확인해 주세요. 다시 시도하는 중…</span>';
+    } else if (e.error === 'audio-capture'){
+      $('micMsg').innerHTML = '<span class="err">마이크를 찾지 못했어요. 다른 앱이 마이크를 쓰고 있는지 확인해 주세요.</span>';
+    }
+  };
+  rec.onend = () => { if (running && mySess === sess) setTimeout(() => { if (running) startRec(); }, 250); };
+  try { rec.start(); } catch(e){}
+}
+async function setMicUi(){
+  $('btnMic').textContent = running ? '⏹ 듣기 멈추기' : '🎤 듣기 시작';
+  $('btnMic').className = running ? 'big' : 'primary big';
+  if (running){
+    $('micMsg').textContent = '듣는 중이에요. 이 페이지를 닫거나 다른 앱으로 넘어가면 멈춰요.';
+    try { if ('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); } catch(e){}
+  } else { try { wake && wake.release(); } catch(e){} wake = null; }
+}
+$('btnMic').onclick = () => {
+  running = !running; setMicUi();
+  if (running) startRec(); else { sess++; try { rec && rec.stop(); } catch(e){} }
+};
+if (!SR){ $('btnMic').disabled = true; $('micMsg').innerHTML = '<span class="err">이 브라우저는 음성 인식을 못 해요. PC는 크롬, 아이폰·아이패드는 사파리로 열어 주세요. 직접 입력해서 보내기는 돼요.</span>'; }
+document.addEventListener('visibilitychange', async () => { if (running && document.visibilityState === 'visible' && 'wakeLock' in navigator){ try { wake = await navigator.wakeLock.request('screen'); } catch(e){} } });
+
+fillControls(); updateUrl(); connectAll();
+})();
+</script>
+</body>
+</html>
